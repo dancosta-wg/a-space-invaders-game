@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Space Invaders</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; overflow: hidden; width: 100vw; height: 100vh; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<script src="https://cdn.jsdelivr.net/npm/pixi.js@8.x/dist/pixi.min.js"></script>
+<script>
+(async () => {
+  const app = new PIXI.Application();
+  await app.init({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    backgroundColor: 0x1a1a2e,
+    resizeTo: window
+  });
+  document.body.appendChild(app.canvas);
+
+  // --- Stars background ---
+  const starContainer = new PIXI.Container();
+  app.stage.addChild(starContainer);
+  function createStars() {
+    starContainer.removeChildren();
+    for (let i = 0; i < 150; i++) {
+      const g = new PIXI.Graphics();
+      const size = Math.random() * 2 + 0.5;
+      const alpha = Math.random() * 0.8 + 0.2;
+      g.circle(0, 0, size).fill({ color: 0xffffff, alpha });
+      g.x = Math.random() * app.screen.width;
+      g.y = Math.random() * app.screen.height;
+      starContainer.addChild(g);
+    }
+  }
+  createStars();
+
+  // --- Game State ---
+  let state = 'playing'; // 'playing', 'gameover', 'win'
+  let score = 0;
+  let lives = 3;
+  let level = 1;
+
+  // --- Containers ---
+  const gameContainer = new PIXI.Container();
+  app.stage.addChild(gameContainer);
+  const uiContainer = new PIXI.Container();
+  app.stage.addChild(uiContainer);
+
+  // --- Player ---
+  function makePlayer() {
+    const g = new PIXI.Graphics();
+    // Body
+    g.rect(-18, -10, 36, 20).fill(0x00e5ff);
+    // Cockpit
+    g.rect(-8, -20, 16, 12).fill(0x80ffea);
+    // Left wing
+    g.poly([-18, 10, -36, 20, -18, 20]).fill(0x0099bb);
+    // Right wing
+    g.poly([18, 10, 36, 20, 18, 20]).fill(0x0099bb);
+    // Engine glow
+    g.rect(-10, 10, 20, 6).fill(0xff6600);
+    return g;
+  }
+
+  const player = makePlayer();
+  player.x = app.screen.width / 2;
+  player.y = app.screen.height - 80;
+  gameContainer.addChild(player);
+
+  // --- Bullets ---
+  const playerBullets = [];
+  const enemyBullets = [];
+
+  function spawnPlayerBullet() {
+    const g = new PIXI.Graphics();
+    g.rect(-3, -12, 6, 24).fill(0x00ffcc);
+    g.circle(0, -12, 4).fill(0xffffff);
+    g.x = player.x;
+    g.y = player.y - 30;
+    gameContainer.addChild(g);
+    playerBullets.push({ gfx: g, speed: 12 });
+  }
+
+  function spawnEnemyBullet(x, y) {
+    const g = new PIXI.Graphics();
+    g.rect(-3, -10, 6, 20).fill(0xff3366);
+    g.circle(0, 10, 4).fill(0xff9999);
+    g.x = x;
+    g.y = y;
+    gameContainer.addChild(g);
+    enemyBullets.push({ gfx: g, speed: 5 + level * 0.5 });
+  }
+
+  // --- Enemies ---
+  const enemies = [];
+  let enemyDir = 1;
+  let enemySpeed = 0.8 + level * 0.2;
+  let enemyDropDistance = 24;
+  let enemyMoveTimer = 0;
+  let enemyMoveInterval = 60;
+  let enemyShootTimer = 0;
+
+  function makeEnemy(type) {
+    const g = new PIXI.Graphics();
+    if (type === 0) {
+      // Jellyfish-style top row
+      g.ellipse(0, 0, 18, 12).fill(0xff4da6);
+      g.ellipse(-10, 8, 5, 8).fill(0xff80c0);
+      g.ellipse(0, 10, 5, 8).fill(0xff80c0);
+      g.ellipse(10, 8, 5, 8).fill(0xff80c0);
+      g.circle(-8, -2, 3).fill(0xffffff);
+      g.circle(8, -2, 3).fill(0xffffff);
+    } else if (type === 1) {
+      // Crab-style mid rows
+      g.rect(-16, -8, 32, 16).fill(0xffaa00);
+      g.rect(-22, -4, 8, 10).fill(0xff8800);
+      g.rect(14, -4, 8, 10).fill(0xff8800);
+      g.rect(-10, -16, 6, 10).fill(0xffcc44);
+      g.rect(4, -16, 6, 10).fill(0xffcc44);
+      g.circle(-7, 0, 4).fill(0x331100);
+      g.circle(7, 0, 4).fill(0x331100);
+    } else {
+      // Bug-style bottom rows
+      g.ellipse(0, 0, 20, 14).fill(0x66ff66);
+      g.rect(-24, -6, 10, 8).fill(0x44cc44);
+      g.rect(14, -6, 10, 8).fill(0x44cc44);
+      g.circle(-8, -2, 4).fill(0x003300);
+      g.circle(8, -2, 4).fill(0x003300);
+      g.rect(-4, 8, 8, 8).fill(0x44cc44);
+    }
+    return g;
+  }
+
+  function spawnEnemies() {
+    enemies.forEach(e => gameContainer.removeChild(e.gfx));
+    enemies.length = 0;
+    const cols = 11;
+    const rows = 5;
+    const spacingX = 60;
+    const spacingY = 50;
+    const startX = (app.screen.width - (cols - 1) * spacingX) / 2;
+    const startY = 80;
+    for (let r = 0; r < rows; r++) {
+      let type = r === 0 ? 0 : r < 3 ? 1 : 2;
+      for (let c = 0; c < cols; c++) {
+        const g = makeEnemy(type);
+        g.x = startX + c * spacingX;
+        g.y = startY + r * spacingY;
+        gameContainer.addChild(g);
+        enemies.push({ gfx: g, row: r, col: c, alive: true, animTimer: Math.random() * 60 });
+      }
+    }
+    enemySpeed = 0.8 + level * 0.2;
+    enemyMoveInterval = Math.max(15, 60 - level * 5);
+  }
+
+  spawnEnemies();
+
+  // --- Barriers ---
+  const barriers = [];
+  function spawnBarriers() {
+    barriers.forEach(b => gameContainer.removeChild(b.gfx));
+    barriers.length = 0;
+    const count = 4;
+    const bWidth = 60, bHeight = 40;
+    for (let i = 0; i < count; i++) {
+      const bx = (app.screen.width / (count + 1)) * (i + 1);
+      const by = app.screen.height - 160;
+      const g = new PIXI.Graphics();
+      g.rect(-bWidth / 2, -bHeight / 2, bWidth, bHeight).fill(0x33cc33);
+      // Notch at bottom center
+      g.rect(-16, bHeight / 2 - 20, 32, 20).fill(0x1a1a2e);
+      g.x = bx;
+      g.y = by;
+      gameContainer.addChild(g);
+      barriers.push({ gfx: g, hp: 4, x: bx, y: by, w: bWidth, h: bHeight });
+    }
+  }
+  spawnBarriers();
+
+  // --- HUD ---
+  const hudStyle = new PIXI.TextStyle({ fontFamily: 'monospace', fontSize: 20, fill: 0x00e5ff, fontWeight: 'bold' });
+  const scoreText = new PIXI.Text({ text: 'SCORE: 0', style: hudStyle });
+  scoreText.x = 20; scoreText.y = 16;
+  uiContainer.addChild(scoreText);
+
+  const livesText = new PIXI.Text({ text: 'LIVES: ♥♥♥', style: hudStyle });
+  livesText.anchor.set(1, 0);
+  livesText.x = app.screen.width - 20; livesText.y = 16;
+  uiContainer.addChild(livesText);
+
+  const levelText = new PIXI.Text({ text: 'LEVEL: 1', style: hudStyle });
+  levelText.anchor.set(0.5, 0);
+  levelText.x = app.screen.width / 2; levelText.y = 16;
+  uiContainer.addChild(levelText);
+
+  // --- Overlay ---
+  let overlayContainer = null;
+  function showOverlay(title, sub) {
+    if (overlayContainer) uiContainer.removeChild(overlayContainer);
+    overlayContainer = new PIXI.Container();
+    const bg = new PIXI.Graphics();
+    bg.rect(app.screen.width / 2 - 220, app.screen.height / 2 - 100, 440, 200).fill({ color: 0x000033, alpha: 0.85 });
+    bg.rect(app.screen.width / 2 - 220, app.screen.height / 2 - 100, 440, 200).stroke({ width: 2, color: 0x00e5ff });
+    overlayContainer.addChild(bg);
+    const ts = new PIXI.TextStyle({ fontFamily: 'monospace', fontSize: 42, fill: 0xffd700, fontWeight: 'bold' });
+    const tt = new PIXI.Text({ text: title, style: ts });
+    tt.anchor.set(0.5); tt.x = app.screen.width / 2; tt.y = app.screen.height / 2 - 40;
+    overlayContainer.addChild(tt);
+    const ss = new PIXI.TextStyle({ fontFamily: 'monospace', fontSize: 20, fill: 0xffffff });
+    const st = new PIXI.Text({ text: sub, style: ss });
+    st.anchor.set(0.5); st.x = app.screen.width / 2; st.y = app.screen.height / 2 + 20;
+    overlayContainer.addChild(st);
+    const rs = new PIXI.TextStyle({ fontFamily: 'monospace', fontSize: 16, fill: 0x00e5ff });
+    const rt = new PIXI.Text({ text: 'Press ENTER or SPACE to continue', style: rs });
+    rt.anchor.set(0.5); rt.x = app.screen.width / 2; rt.y = app.screen.height / 2 + 60;
+    overlayContainer.addChild(rt);
+    uiContainer.addChild(overlayContainer);
+  }
+
+  function removeOverlay() {
+    if (overlayContainer) { uiContainer.removeChild(overlayContainer); overlayContainer = null; }
+  }
+
+  function updateHUD() {
+    scoreText.text = 'SCORE: ' + score;
+    livesText.text = 'LIVES: ' + '♥'.repeat(Math.max(0, lives));
+    livesText.x = app.screen.width - 20;
+    levelText.text = 'LEVEL: ' + level;
+    levelText.x = app.screen.width / 2;
+  }
+
+  // --- Input ---
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if ((e.code === 'Enter' || e.code === 'Space') && state !== 'playing') {
+      resetGame();
+    }
+  });
+  window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+  let shootCooldown = 0;
+  let playerHitTimer = 0;
+
+  // --- Particles ---
+  const particles = [];
+  function spawnExplosion(x, y, color, count = 12) {
+    for (let i = 0; i < count; i++) {
+      const g = new PIXI.Graphics();
+      const sz = Math.random() * 5 + 2;
+      g.circle(0, 0, sz).fill(color);
+      g.x = x; g.y = y;
+      gameContainer.addChild(g);
+      const angle = (Math.PI * 2 / count) * i + Math.random() * 0.5;
+      const speed = Math.random() * 4 + 2;
+      particles.push({ gfx: g, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: 40 + Math.random() * 20 });
+    }
+  }
+
+  // --- Collision ---
+  function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  // --- Reset ---
+  function resetGame() {
+    score = 0; lives = 3; level = 1; state = 'playing';
+    player.x = app.screen.width / 2;
+    player.y = app.screen.height - 80;
+    player.alpha = 1;
+    playerBullets.forEach(b => gameContainer.removeChild(b.gfx)); playerBullets.length = 0;
+    enemyBullets.forEach(b => gameContainer.removeChild(b.gfx)); enemyBullets.length = 0;
+    particles.forEach(p => gameContainer.removeChild(p.gfx)); particles.length = 0;
+    spawnEnemies();
+    spawnBarriers();
+    removeOverlay();
+    updateHUD();
+  }
+
+  function nextLevel() {
+    level++;
+    playerBullets.forEach(b => gameContainer.removeChild(b.gfx)); playerBullets.length = 0;
+    enemyBullets.forEach(b => gameContainer.removeChild(b.gfx)); enemyBullets.length = 0;
+    particles.forEach(p => gameContainer.removeChild(p.gfx)); particles.length = 0;
+    spawnEnemies();
+    spawnBarriers();
+    state = 'playing';
+    removeOverlay();
+    updateHUD();
+  }
+
+  // --- Game Loop ---
+  app.ticker.add((ticker) => {
+    const dt = ticker.deltaTime;
+
+    // Twinkle stars
+    starContainer.children.forEach((s, i) => {
+      if (Math.random() < 0.003) s.alpha = Math.random() * 0.8 + 0.2;
+    });
+
+    if (state !== 'playing') return;
+
+    // Player movement
+    const playerSpeed = 5;
+    if (keys['ArrowLeft'] || keys['KeyA']) player.x = Math.max(30, player.x - playerSpeed * dt);
+    if (keys['ArrowRight'] || keys['KeyD']) player.x = Math.min(app.screen.width - 30, player.x + playerSpeed * dt);
+
+    // Shooting
+    shootCooldown -= dt;
+    if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && shootCooldown <= 0) {
+      spawnPlayerBullet();
+      shootCooldown = 18;
+    }
+
+    // Player hit flash
+    if (playerHitTimer > 0) {
+      playerHitTimer -= dt;
+      player.alpha = Math.sin(playerHitTimer * 0.5) > 0 ? 0.3 : 1;
+      if (playerHitTimer <= 0) player.alpha = 1;
+    }
+
+    // Move player bullets
+    for (let i = playerBullets.length - 1; i >= 0; i--) {
+      const b = playerBullets[i];
+      b.gfx.y -= b.speed * dt;
+      if (b.gfx.y < -20) {
+        gameContainer.removeChild(b.gfx);
+        playerBullets.splice(i, 1);
+        continue;
+      }
+      // Check enemy collisions
+      let hit = false;
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        const e = enemies[j];
+        if (!e.alive) continue;
+        if (rectsOverlap(b.gfx.x - 3, b.gfx.y - 12, 6, 24, e.gfx.x - 22, e.gfx.y - 20, 44, 40)) {
+          e.alive = false;
+          spawnExplosion(e.gfx.x, e.gfx.y, e.row === 0 ? 0xff4da6 : e.row < 3 ? 0xffaa00 : 0x66ff66);
+          gameContainer.removeChild(e.gfx);
+          enemies.splice(j, 1);
+          gameContainer.removeChild(b.gfx);
+          playerBullets.splice(i, 1);
+          score += e.row === 0 ? 30 : e.row < 3 ? 20 : 10;
+          updateHUD();
+          hit = true;
+          break;
+        }
+      }
+      if (hit) continue;
+      // Check barrier collisions
+      for (let k = barriers.length - 1; k >= 0; k--) {
+        const bar = barriers[k];
+        if (rectsOverlap(b.gfx.x - 3, b.gfx.y - 12, 6, 24, bar.x - bar.w / 2, bar.y - bar.h / 2, bar.w, bar.h)) {
+          bar.hp--;
+          bar.gfx.alpha = bar.hp / 4;
+          gameContainer.removeChild(b.gfx);
+          playerBullets.splice(i, 1);
+          if (bar.hp <= 0) { gameContainer.removeChild(bar.gfx); barriers.splice(k, 1); }
+          break;
+        }
+      }
+    }
+
+    // Move enemy bullets
+    for (let i = enemyBullets.length - 1; i >= 0; i--) {
+      const b = enemyBullets[i];
+      b.gfx.y += b.speed * dt;
+      if (b.gfx.y > app.screen.height + 20) {
+        gameContainer.removeChild(b.gfx);
+        enemyBullets.splice(i, 1);
+        continue;
+      }
+      // Check player collision
+      if (playerHitTimer <= 0 && rectsOverlap(b.gfx.x - 3, b.gfx.y - 10, 6, 20, player.x - 18, player.y - 20, 36, 40)) {
+        spawnExplosion(player.x, player.y, 0x00e5ff, 16);
+        gameContainer.removeChild(b.gfx);
+        enemyBullets.splice(i, 1);
+        lives--;
+        updateHUD();
+        playerHitTimer = 90;
+        if (lives <= 0) {
+          state = 'gameover';
+          showOverlay('GAME OVER', 'Score: ' + score);
+          return;
+        }
+        continue;
+      }
+      // Check barrier
+      for (let k = barriers.length - 1; k >= 0; k--) {
+        const bar = barriers[k];
+        if (rectsOverlap(b.gfx.x - 3, b.gfx.y - 10, 6, 20, bar.x - bar.w / 2, bar.y - bar.h / 2, bar.w, bar.h)) {
+          bar.hp--;
+          bar.gfx.alpha = bar.hp / 4;
+          gameContainer.removeChild(b.gfx);
+          enemyBullets.splice(i, 1);
+          if (bar.hp <= 0) { gameContainer.removeChild(bar.gfx); barriers.splice(k, 1); }
+          break;
+        }
+      }
+    }
+
+    // Enemy movement
+    enemyMoveTimer += dt;
+    if (enemyMoveTimer >= enemyMoveInterval) {
+      enemyMoveTimer = 0;
+      // Find edges
+      let minX = Infinity, maxX = -Infinity;
+      enemies.forEach(e => { minX = Math.min(minX, e.gfx.x); maxX = Math.max(maxX, e.gfx.x); });
+      let drop = false;
+      if (maxX + 28 >= app.screen.width - 10 && enemyDir > 0) { drop = true; enemyDir = -1; }
+      if (minX - 28 <= 10 && enemyDir < 0) { drop = true; enemyDir = 1; }
+      enemies.forEach(e => {
+        if (drop) e.gfx.y += enemyDropDistance;
+        else e.gfx.x += enemyDir * (enemySpeed * enemyMoveInterval);
+      });
+      // Increase speed as fewer enemies remain
+      const ratio = 1 - enemies.length / 55;
+      enemyMoveInterval = Math.max(5, (60 - level * 5) * (1 - ratio * 0.8));
+    }
+
+    // Enemy animation
+    enemies.forEach(e => {
+      e.animTimer += dt;
+      e.gfx.scale.y = 1 + Math.sin(e.animTimer * 0.15) * 0.08;
+    });
+
+    // Check if enemies reached bottom
+    enemies.forEach(e => {
+      if (e.gfx.y > player.y - 30) {
+        state = 'gameover';
+        showOverlay('GAME OVER', 'Score: ' + score);
+      }
+    });
+
+    // Enemy shooting
+    enemyShootTimer += dt;
+    const shootInterval = Math.max(20, 80 - level * 5);
+    if (enemyShootTimer >= shootInterval && enemies.length > 0) {
+      enemyShootTimer = 0;
+      // Pick random living enemy from bottom of each column
+      const cols = {};
+      enemies.forEach(e => {
+        if (!cols[e.col] || e.row > cols[e.col].row) cols[e.col] = e;
+      });
+      const shooters = Object.values(cols);
+      if (shooters.length > 0) {
+        const shooter = shooters[Math.floor(Math.random() * shooters.length)];
+        spawnEnemyBullet(shooter.gfx.x, shooter.gfx.y + 20);
+      }
+    }
+
+    // Update particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.gfx.x += p.vx * dt;
+      p.gfx.y += p.vy * dt;
+      p.life -= dt;
+      p.gfx.alpha = p.life / 60;
+      if (p.life <= 0) {
+        gameContainer.removeChild(p.gfx);
+        particles.splice(i, 1);
+      }
+    }
+
+    // Check win
+    if (enemies.length === 0) {
+      state = 'win';
+      showOverlay('LEVEL CLEAR!', 'Score: ' + score + '  —  Level ' + level + ' complete!');
+      setTimeout(() => { if (state === 'win') nextLevel(); }, 2000);
+    }
+  });
+
+  // Keyboard restart on win/gameover
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Enter' && state === 'win') nextLevel();
+  });
+
+  // --- Resize ---
+  window.addEventListener('resize', () => {
+    app.renderer.resize(window.innerWidth, window.innerHeight);
+    player.y = app.screen.height - 80;
+    updateHUD();
+    createStars();
+  });
+
+  updateHUD();
+})();
+</script>
+</body>
+</html>
